@@ -304,6 +304,7 @@ class StoreSettings(BaseModel):
     delivery_charge: float = 70.0
     cod_fee: float = 40.0
     cod_enabled: bool = True
+    upi_enabled: bool = True
 
 class ReviewCreate(BaseModel):
     name: str

@@ -684,6 +684,7 @@ async def get_store_settings() -> dict:
             "delivery_charge": 70.0,
             "cod_fee": 40.0,
             "cod_enabled": True,
+            "upi_enabled": True,
             "created_at": datetime.utcnow(),
             "updated_at": datetime.utcnow()
         }
@@ -696,6 +697,8 @@ async def get_store_settings() -> dict:
         settings_doc["cod_fee"] = 40.0
     if "cod_enabled" not in settings_doc:
         settings_doc["cod_enabled"] = True
+    if "upi_enabled" not in settings_doc:
+        settings_doc["upi_enabled"] = True
         
     settings_doc["_id"] = str(settings_doc["_id"])
     return settings_doc
