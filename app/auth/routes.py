@@ -45,21 +45,26 @@ async def send_otp(payload: SendOTPRequest, request: Request):
 
     raw_otp, otp_doc = await create_and_store_otp(clean_phone)
     is_prod = os.getenv("ENVIRONMENT", "production").lower() == "production"
+    otp_dev_env = os.getenv("OTP_DEV_MODE", "").strip().lower()
+    use_dev_otp = (
+        otp_dev_env in ("true", "1", "yes")
+        or (otp_dev_env != "false" and (not is_prod or not whatsapp_service.access_token))
+    )
 
-    if not is_prod:
-        # Development mode: try WhatsApp if configured, otherwise log & return dev OTP for testing
-        if whatsapp_service.access_token:
+    if use_dev_otp:
+        # Dev OTP mode active (or Meta WhatsApp API not configured yet): return OTP for on-screen verification
+        if whatsapp_service.access_token and not is_prod:
             await whatsapp_service.send_otp_message(clean_phone, raw_otp)
         print(f"\n[OTP DEV MODE] Login OTP for +{clean_phone}: {raw_otp}\n")
         return {
             "success": True,
-            "message": "Dev mode active: OTP generated for local login.",
+            "message": "Dev mode active: OTP generated for login.",
             "phone": clean_phone,
             "dev_mode": True,
             "dev_otp": raw_otp,
         }
 
-    # Production mode: deliver OTP via Meta WhatsApp Cloud API
+    # Production WhatsApp mode (OTP_DEV_MODE=false and/or token configured): deliver OTP via Meta WhatsApp Cloud API
     wa_res = await whatsapp_service.send_otp_message(clean_phone, raw_otp)
 
     if not wa_res.get("sent"):
