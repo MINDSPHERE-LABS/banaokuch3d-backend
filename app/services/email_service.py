@@ -89,7 +89,8 @@ class EmailService:
         text += f"\nGrand Total: Rs.{grand_total:,.2f}\n\n"
         text += "Shipping Address:\n"
         text += f"{order.get('address', '')}\n\n"
-        text += "If you have any questions, reply to this email or contact us at support@banaokuch3d.com.\n\n"
+        contact_note = f"reply to this email or contact us at {self.sender_email}." if os.getenv("SENDER_EMAIL") else "reply directly to this email."
+        text += f"If you have any questions, {contact_note}\n\n"
         text += "Best regards,\nBanaokuch3D Team"
         return text
 
@@ -158,18 +159,18 @@ class EmailService:
             <div style="max-width: 600px; margin: 20px auto; background: #ffffff; border-radius: 12px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
                 
                 <!-- Header Banner -->
-                <div style="background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); padding: 28px 32px; text-align: center; color: #ffffff;">
-                    <h1 style="margin: 0; font-size: 24px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;">BANAOKUCH3D</h1>
-                    <p style="margin: 6px 0 0 0; font-size: 13px; color: #94a3b8; letter-spacing: 0.5px;">TAX INVOICE & ORDER RECEIPT</p>
+                <div style="background: #0f172a; padding: 24px 32px; text-align: center; color: #ffffff;">
+                    <h1 style="margin: 0; font-size: 22px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase;">BANAOKUCH3D</h1>
+                    <p style="margin: 6px 0 0 0; font-size: 12px; color: #cbd5e1; letter-spacing: 0.5px;">ORDER CONFIRMATION &amp; SUMMARY</p>
                 </div>
 
                 <!-- Content Area -->
-                <div style="padding: 32px;">
+                <div style="padding: 28px 32px;">
                     
                     <!-- Greeting -->
-                    <h2 style="margin: 0 0 8px 0; font-size: 18px; color: #0f172a;">Thank you for your order, {customer_name}! 🎉</h2>
+                    <h2 style="margin: 0 0 8px 0; font-size: 18px; color: #0f172a;">Thank you for your order, {customer_name}</h2>
                     <p style="margin: 0 0 24px 0; font-size: 14px; color: #475569; line-height: 1.5;">
-                        We’re excited to let you know that your order <strong style="color: #0284c7;">#{order_id}</strong> has been confirmed and is being processed by our team.
+                        Your order <strong style="color: #0284c7;">#{order_id}</strong> has been confirmed and is being prepared by our team.
                     </p>
 
                     <!-- Order Info Box -->
@@ -205,7 +206,7 @@ class EmailService:
                             <p style="margin: 0; font-size: 13px; color: #0f172a; line-height: 1.4;">
                                 <strong>{customer_name}</strong><br>
                                 {address}<br>
-                                📞 {customer_phone}
+                                Phone: {customer_phone}
                             </p>
                         </div>
                     </div>
@@ -245,18 +246,18 @@ class EmailService:
                     </div>
 
                     <!-- Contact & Support Card -->
-                    <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 16px; text-align: center; margin-bottom: 24px;">
-                        <p style="margin: 0; font-size: 13px; color: #1e40af;">
-                            Have a question about your order? Email us at <a href="mailto:support@banaokuch3d.com" style="color: #0284c7; font-weight: 700; text-decoration: none;">support@banaokuch3d.com</a>
+                    <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 16px; text-align: center; margin-bottom: 20px;">
+                        <p style="margin: 0; font-size: 13px; color: #334155;">
+                            Have a question about your order? Just reply directly to this email{f' or write to <a href="mailto:{self.sender_email}" style="color: #0284c7; font-weight: 700; text-decoration: none;">{self.sender_email}</a>' if os.getenv("SENDER_EMAIL") else ''}.
                         </p>
                     </div>
 
                 </div>
 
                 <!-- Footer -->
-                <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 20px; text-align: center; font-size: 12px; color: #94a3b8;">
-                    <p style="margin: 0 0 4px 0; font-weight: 700; color: #64748b;">Banaokuch3D — Custom 3D Printed Logos Store</p>
-                    <p style="margin: 0;">3D Printed with ❤️ in India</p>
+                <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 18px; text-align: center; font-size: 12px; color: #94a3b8;">
+                    <p style="margin: 0 0 4px 0; font-weight: 700; color: #64748b;">Banaokuch3D Store</p>
+                    <p style="margin: 0;">3D Printed in India</p>
                 </div>
 
             </div>
@@ -393,7 +394,7 @@ class EmailService:
             return False, msg
 
         order_id = order.get("order_id") or order.get("_id") or "N/A"
-        subject = f"Order Confirmed & Tax Invoice #{order_id} — Banaokuch3D"
+        subject = f"Banaokuch3D Order #{order_id} Confirmed"
         plain_body = self.generate_plain_text(order)
         html_body = self.generate_invoice_html(order)
 
