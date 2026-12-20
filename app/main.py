@@ -816,7 +816,14 @@ async def send_email_invoice_once(order: dict):
         return
     should_send = await crud.mark_email_sent(order_id)
     if should_send:
-        email_service.send_order_invoice(order)
+        sent = await asyncio.to_thread(email_service.send_order_invoice, order)
+        if not sent:
+            db = crud.get_database()
+            if db is not None:
+                await db.orders.update_one(
+                    {"$or": [{"order_id": order_id}, {"receipt": order_id}]},
+                    {"$unset": {"email_sent": ""}}
+                )
     else:
         print(f"[EMAIL DUP PREVENTED] Invoice email already sent for order: {order_id}")
 
@@ -1314,7 +1321,7 @@ async def resend_order_confirmation(order_id: str, current_admin: dict = Depends
         
     email_sent = False
     if email:
-        email_sent = email_service.send_order_invoice(order)
+        email_sent = await asyncio.to_thread(email_service.send_order_invoice, order)
 
     return {"success": True, "whatsapp_res": whatsapp_res, "email_sent": email_sent}
 
@@ -1333,7 +1340,7 @@ async def send_order_invoice_admin(order_id: str, current_admin: dict = Depends(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Order does not contain a customer email address"
         )
-    sent = email_service.send_order_invoice(order)
+    sent = await asyncio.to_thread(email_service.send_order_invoice, order)
     if not sent:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

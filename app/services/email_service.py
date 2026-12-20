@@ -28,7 +28,7 @@ class EmailService:
 
     @property
     def smtp_username(self) -> str:
-        return os.getenv("SMTP_USERNAME", "support@banaokuch3d.com").strip()
+        return (os.getenv("SMTP_USERNAME") or os.getenv("SMTP_EMAIL") or "").strip()
 
     @property
     def smtp_password(self) -> str:
@@ -36,7 +36,7 @@ class EmailService:
 
     @property
     def sender_email(self) -> str:
-        return os.getenv("SENDER_EMAIL", "support@banaokuch3d.com").strip()
+        return (os.getenv("SENDER_EMAIL") or self.smtp_username or "support@banaokuch3d.com").strip()
 
     @property
     def sender_name(self) -> str:
@@ -235,7 +235,7 @@ class EmailService:
                 <!-- Footer -->
                 <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 20px; text-align: center; font-size: 12px; color: #94a3b8;">
                     <p style="margin: 0 0 4px 0; font-weight: 700; color: #64748b;">Banaokuch3D — Custom 3D Printed Logos Store</p>
-                    <p style="margin: 0;">3D 3D Printed with ❤️ in India</p>
+                    <p style="margin: 0;">3D Printed with ❤️ in India</p>
                 </div>
 
             </div>
@@ -277,12 +277,18 @@ class EmailService:
 
             logger.info(f"[EMAIL SERVICE] Connecting to {self.smtp_server}:{self.smtp_port} to send invoice to {recipient_email}...")
 
-            with smtplib.SMTP(self.smtp_server, self.smtp_port, timeout=15) as server:
-                server.ehlo()
-                server.starttls()
-                server.ehlo()
-                server.login(self.smtp_username, self.smtp_password)
-                server.send_message(msg)
+            if self.smtp_port == 465:
+                with smtplib.SMTP_SSL(self.smtp_server, self.smtp_port, timeout=15) as server:
+                    server.ehlo()
+                    server.login(self.smtp_username, self.smtp_password)
+                    server.send_message(msg)
+            else:
+                with smtplib.SMTP(self.smtp_server, self.smtp_port, timeout=15) as server:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                    server.login(self.smtp_username, self.smtp_password)
+                    server.send_message(msg)
 
             logger.info(f"[EMAIL SUCCESS] Successfully sent order invoice email to {recipient_email} for order #{order_id}")
             print(f"\n==================================================")
