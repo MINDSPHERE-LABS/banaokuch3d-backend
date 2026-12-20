@@ -345,11 +345,13 @@ async def upload_image(
             detail="Executable/scripted file formats are not allowed."
         )
     is_video = mime_type.startswith('video/') or lower_name.endswith(('.mp4', '.webm', '.mov', '.m4v', '.ogg'))
-    max_bytes = (50 * 1024 * 1024) if is_video else (15 * 1024 * 1024)
+    is_gif = mime_type == 'image/gif' or lower_name.endswith('.gif')
+    is_large_media = is_video or is_gif
+    max_bytes = (50 * 1024 * 1024) if is_large_media else (15 * 1024 * 1024)
     if len(contents) > max_bytes:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File too large. Max allowed is {'50MB' if is_video else '15MB'}."
+            detail=f"File too large. Max allowed is {'50MB' if is_large_media else '15MB'}."
         )
     if not mime_type or mime_type == 'application/octet-stream':
         if lower_name.endswith('.mp4'): mime_type = 'video/mp4'
@@ -362,12 +364,13 @@ async def upload_image(
         elif lower_name.endswith('.png'): mime_type = 'image/png'
         else: mime_type = 'image/jpeg'
     target_folder = folder or request.query_params.get("folder") or "products"
+    media_kind = "video" if is_video else ("gif" if is_gif else "image")
 
     # Try uploading to Cloudflare R2 first
     if r2_service.is_configured():
         r2_url, r2_err = r2_service.upload_file_with_details(contents, filename, mime_type, folder=target_folder)
         if r2_url:
-            return {"url": r2_url, "storage": "r2", "media_type": "video" if is_video else "image"}
+            return {"url": r2_url, "storage": "r2", "media_type": media_kind}
         else:
             logger.error(f"[R2 UPLOAD FAILED] {r2_err}")
             raise HTTPException(
@@ -375,10 +378,11 @@ async def upload_image(
                 detail=f"Cloudflare R2 upload error: {r2_err}"
             )
 
-    # Save videos to local static storage when R2 is unconfigured so large MP4/WebM files stream without base64/BSON bloat
-    if is_video:
+    # Save videos and GIFs to local static storage when R2 is unconfigured so large files don't bloat MongoDB BSON
+    if is_video or is_gif:
         safe_folder = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "-" for ch in str(target_folder)).strip("-") or "products"
-        safe_base = "".join(ch if (ch.isalnum() or ch in ("-", "_", ".")) else "_" for ch in os.path.basename(filename)) or "video.mp4"
+        default_name = "animation.gif" if is_gif else "video.mp4"
+        safe_base = "".join(ch if (ch.isalnum() or ch in ("-", "_", ".")) else "_" for ch in os.path.basename(filename)) or default_name
         dest_dir = os.path.join(UPLOAD_DIR, safe_folder)
         os.makedirs(dest_dir, exist_ok=True)
         unique_name = f"{secrets.token_hex(6)}_{safe_base}"
@@ -388,7 +392,7 @@ async def upload_image(
         return {
             "url": f"/images/products/{safe_folder}/{unique_name}",
             "storage": "local",
-            "media_type": "video"
+            "media_type": media_kind
         }
 
     # If R2 is not configured for images, inform admin why R2 is disabled
