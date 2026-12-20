@@ -52,6 +52,8 @@ async def get_products(
             query["category"] = {"$regex": "collage|colage|wall", "$options": "i"}
         elif "meme" in clean_lower or "funny" in clean_lower or "humor" in clean_lower:
             query["category"] = {"$regex": "meme|funny|humor", "$options": "i"}
+        elif clean_lower in ["custom 3d prints", "custom 3d print", "custom 3d logo upload"]:
+            query["category"] = {"$regex": r"^custom[\s_-]*3d[\s_-]*(prints?|logo[\s_-]*upload)$", "$options": "i"}
         else:
             pattern = re.escape(clean_cat).replace(r"\/", "[/ ]*").replace(r"\ ", r"[\s_-]*")
             pattern = re.sub(r'posters?', 'posters?', pattern, flags=re.IGNORECASE)
