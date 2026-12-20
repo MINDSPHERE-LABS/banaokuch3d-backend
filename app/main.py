@@ -58,7 +58,7 @@ from app import crud
 from app.auth.routes import router as auth_router
 from app.services.razorpay_service import razorpay_service
 from app.services.whatsapp_service import whatsapp_service
-from app.services.r2_service import r2_service, BOTO3_AVAILABLE
+from app.services.r2_service import r2_service, BOTO3_AVAILABLE, convert_png_jpg_to_webp
 from app.services.r2_migration import migrate_legacy_media_to_active_r2, run_startup_r2_migration
 from app.services.email_service import email_service
 
@@ -370,6 +370,12 @@ async def upload_image(
         elif lower_name.endswith('.webp'): mime_type = 'image/webp'
         elif lower_name.endswith('.png'): mime_type = 'image/png'
         else: mime_type = 'image/jpeg'
+
+    # Automatically convert PNG/JPG/JPEG uploads to WebP (keep GIF, WebP, AVIF, and videos untouched)
+    if not is_large_media:
+        contents, filename, mime_type = convert_png_jpg_to_webp(contents, filename, mime_type)
+        lower_name = filename.lower()
+
     target_folder = folder or request.query_params.get("folder") or "products"
     media_kind = "video" if is_video else ("gif" if is_gif else "image")
 

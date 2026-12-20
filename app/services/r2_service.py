@@ -1,7 +1,8 @@
 import os
+import io
 import uuid
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 from dotenv import load_dotenv
 
 # Ensure environment variables are loaded
@@ -182,5 +183,44 @@ class CloudflareR2Service:
     ) -> Optional[str]:
         url, _ = self.upload_file_with_details(file_bytes, original_filename, content_type, folder=folder)
         return url
+
+def convert_png_jpg_to_webp(
+    contents: bytes,
+    filename: str,
+    mime_type: str,
+    max_dim: int = 1800,
+    quality: int = 86
+) -> Tuple[bytes, str, str]:
+    """Convert PNG/JPG/JPEG bytes to WebP; leave GIF, WebP, AVIF, and videos untouched."""
+    lower_name = (filename or "").lower()
+    clean_mime = (mime_type or "").split(";")[0].strip().lower()
+    is_target = lower_name.endswith((".png", ".jpg", ".jpeg")) or clean_mime in (
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+    )
+    if not is_target:
+        return contents, filename, mime_type
+
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(io.BytesIO(contents)) as pil_img:
+            pil_img = ImageOps.exif_transpose(pil_img)
+            has_alpha = (
+                pil_img.mode in ("RGBA", "LA")
+                or (pil_img.mode == "P" and "transparency" in pil_img.info)
+            )
+            target_mode = "RGBA" if has_alpha else "RGB"
+            if pil_img.mode != target_mode:
+                pil_img = pil_img.convert(target_mode)
+            if max(pil_img.size) > max_dim:
+                pil_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            pil_img.save(buf, format="WEBP", quality=quality, method=6)
+            base_stem = os.path.splitext(os.path.basename(filename or "image"))[0] or "image"
+            return buf.getvalue(), f"{base_stem}.webp", "image/webp"
+    except Exception as exc:
+        logger.warning(f"[WEBP CONVERSION SKIPPED] {filename}: {exc}")
+        return contents, filename, mime_type
 
 r2_service = CloudflareR2Service()

@@ -8,7 +8,7 @@ import urllib.request
 from urllib.parse import urlparse
 
 from app.database import get_database
-from app.services.r2_service import r2_service
+from app.services.r2_service import r2_service, convert_png_jpg_to_webp
 
 logger = logging.getLogger("banaokuch3d.r2_migration")
 
@@ -65,6 +65,7 @@ def _transfer_one_sync(src: str, folder: str, name_hint: str, cache: dict) -> st
     else:
         return src
 
+    raw_bytes, filename, mime_type = convert_png_jpg_to_webp(raw_bytes, filename, mime_type)
     new_url, err = r2_service.upload_file_with_details(raw_bytes, filename, mime_type, folder=folder)
     if err or not new_url:
         raise RuntimeError(f"R2 transfer failed for {folder}/{filename}: {err}")
