@@ -1,9 +1,12 @@
 import os
+import ssl
 import time
+import socket
 import smtplib
 import logging
+import httpx
 from email.message import EmailMessage
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from dotenv import load_dotenv
 
 # Ensure environment variables are loaded
@@ -42,12 +45,30 @@ class EmailService:
     def sender_name(self) -> str:
         return os.getenv("SENDER_NAME", "Banaokuch3D").strip()
 
+    @property
+    def gmail_webhook_url(self) -> str:
+        return os.getenv("GMAIL_WEBHOOK_URL", "").strip()
+
+    @property
+    def gmail_webhook_secret(self) -> str:
+        return os.getenv("GMAIL_WEBHOOK_SECRET", "").strip()
+
+    @property
+    def resend_api_key(self) -> str:
+        return os.getenv("RESEND_API_KEY", "").strip()
+
+    @property
+    def brevo_api_key(self) -> str:
+        return os.getenv("BREVO_API_KEY", "").strip()
+
     def is_configured(self) -> bool:
         load_dotenv()
+        if self.gmail_webhook_url or self.resend_api_key or self.brevo_api_key:
+            return True
         has_pass = bool(self.smtp_password)
         has_user = bool(self.smtp_username)
         if not (has_pass and has_user):
-            logger.warning("[EMAIL SERVICE] SMTP_PASSWORD or SMTP_USERNAME is missing in .env")
+            logger.warning("[EMAIL SERVICE] No email provider configured (GMAIL_WEBHOOK_URL / BREVO_API_KEY / RESEND_API_KEY / SMTP_PASSWORD missing)")
             return False
         return True
 
@@ -244,60 +265,194 @@ class EmailService:
         """
         return html_content
 
-    def send_order_invoice(self, order: Dict[str, Any]) -> bool:
-        recipient_email = order.get("email") or ""
+    def _connect_ipv4_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        """Resolve IPv4-only addresses to avoid IPv6 [Errno 101] Network is unreachable inside containers."""
+        last_err = None
+        for res in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM):
+            af, socktype, proto, _, sa = res
+            sock = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                sock.settimeout(timeout)
+                sock.connect(sa)
+                return sock
+            except OSError as exc:
+                last_err = exc
+                if sock:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+        if last_err:
+            raise last_err
+        return socket.create_connection((host, port), timeout)
+
+    def _send_via_https_relay(self, recipient: str, subject: str, plain_body: str, html_body: str) -> Tuple[bool, str]:
+        """Try HTTPS (port 443) email transports that are never blocked on Render Free tier."""
+        if self.gmail_webhook_url:
+            try:
+                resp = httpx.post(
+                    self.gmail_webhook_url,
+                    json={
+                        "to": recipient,
+                        "subject": subject,
+                        "html": html_body,
+                        "text": plain_body,
+                        "sender_name": self.sender_name,
+                        "secret": self.gmail_webhook_secret,
+                    },
+                    follow_redirects=True,
+                    timeout=20.0,
+                )
+                if resp.status_code in (200, 201):
+                    data = {}
+                    try:
+                        data = resp.json()
+                    except Exception:
+                        pass
+                    if data.get("ok", True) and not data.get("error"):
+                        return True, "Sent via Gmail Apps Script HTTPS Relay"
+                    return False, f"Gmail Webhook error: {data.get('error') or resp.text[:200]}"
+                return False, f"Gmail Webhook HTTP {resp.status_code}: {resp.text[:200]}"
+            except Exception as exc:
+                return False, f"Gmail Webhook failed: {exc}"
+
+        if self.brevo_api_key:
+            try:
+                resp = httpx.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={
+                        "api-key": self.brevo_api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "sender": {"name": self.sender_name, "email": self.sender_email},
+                        "to": [{"email": recipient}],
+                        "subject": subject,
+                        "htmlContent": html_body,
+                        "textContent": plain_body,
+                    },
+                    timeout=15.0,
+                )
+                if resp.status_code in (200, 201, 202):
+                    return True, "Sent via Brevo HTTPS API"
+                return False, f"Brevo HTTP {resp.status_code}: {resp.text[:200]}"
+            except Exception as exc:
+                return False, f"Brevo API failed: {exc}"
+
+        if self.resend_api_key:
+            try:
+                from_addr = os.getenv("RESEND_FROM_EMAIL", "").strip() or f"{self.sender_name} <onboarding@resend.dev>"
+                resp = httpx.post(
+                    "https://api.resend.com/emails",
+                    headers={
+                        "Authorization": f"Bearer {self.resend_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "from": from_addr,
+                        "to": [recipient],
+                        "reply_to": self.sender_email,
+                        "subject": subject,
+                        "html": html_body,
+                        "text": plain_body,
+                    },
+                    timeout=15.0,
+                )
+                if resp.status_code in (200, 201):
+                    return True, "Sent via Resend HTTPS API"
+                return False, f"Resend HTTP {resp.status_code}: {resp.text[:200]}"
+            except Exception as exc:
+                return False, f"Resend API failed: {exc}"
+
+        return False, "No HTTPS relay configured"
+
+    def _make_ipv4_smtp_classes(self):
+        connect_ipv4 = self._connect_ipv4_socket
+
+        class _IPv4SMTP(smtplib.SMTP):
+            def _get_socket(self, host, port, timeout):
+                return connect_ipv4(host, port, timeout)
+
+        class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
+            def _get_socket(self, host, port, timeout):
+                new_socket = connect_ipv4(host, port, timeout)
+                return self.context.wrap_socket(new_socket, server_hostname=self._host)
+
+        return _IPv4SMTP, _IPv4SMTP_SSL
+
+    def send_order_invoice_with_details(self, order: Dict[str, Any]) -> Tuple[bool, str]:
+        recipient_email = (order.get("email") or "").strip()
         if not recipient_email or "@" not in recipient_email:
-            logger.warning(f"[EMAIL SERVICE] Skipping email dispatch: No valid recipient email found in order {order.get('order_id')}")
-            return False
+            msg = f"No valid recipient email found in order {order.get('order_id')}"
+            logger.warning(f"[EMAIL SERVICE] Skipping email dispatch: {msg}")
+            return False, msg
 
         if not self.is_configured():
-            logger.warning("[EMAIL SERVICE] Cannot send email: SMTP credentials not set in .env (SMTP_PASSWORD missing).")
-            return False
+            msg = "Email credentials not configured (set GMAIL_WEBHOOK_URL, BREVO_API_KEY, RESEND_API_KEY, or SMTP credentials)."
+            logger.warning(f"[EMAIL SERVICE] {msg}")
+            return False, msg
 
         order_id = order.get("order_id") or order.get("_id") or "N/A"
-        subject = f"Tax Invoice & Receipt for Order #{order_id}"
+        subject = f"Order Confirmed & Tax Invoice #{order_id} — Banaokuch3D"
+        plain_body = self.generate_plain_text(order)
+        html_body = self.generate_invoice_html(order)
 
+        # 1) Prefer HTTPS port 443 relay if configured (works on Render Free tier without blocked SMTP ports)
+        if self.gmail_webhook_url or self.brevo_api_key or self.resend_api_key:
+            ok, info = self._send_via_https_relay(recipient_email, subject, plain_body, html_body)
+            if ok:
+                logger.info(f"[EMAIL SUCCESS] {info} -> {recipient_email} (Order #{order_id})")
+                return True, info
+            logger.warning(f"[EMAIL RELAY WARNING] {info}")
+            if not (self.smtp_username and self.smtp_password):
+                return False, info
+
+        # 2) Direct IPv4 SMTP fallback
         try:
             msg = EmailMessage()
             msg["Subject"] = subject
             msg["From"] = f"{self.sender_name} <{self.sender_email}>"
-            msg["To"] = recipient_email.strip()
+            msg["To"] = recipient_email
             msg["Reply-To"] = self.sender_email
-            msg["Message-ID"] = f"<{order_id}.{int(time.time())}@gmail.com>"
+            msg["Message-ID"] = f"<{order_id}.{int(time.time())}@banaokuch3d.com>"
             msg["X-Mailer"] = "Banaokuch3D Dispatcher"
             msg["Auto-Submitted"] = "auto-generated"
             msg["List-Unsubscribe"] = f"<mailto:{self.sender_email}?subject=Unsubscribe>"
 
-
-            plain_body = self.generate_plain_text(order)
-            html_body = self.generate_invoice_html(order)
-
             msg.set_content(plain_body)
             msg.add_alternative(html_body, subtype="html")
 
-            logger.info(f"[EMAIL SERVICE] Connecting to {self.smtp_server}:{self.smtp_port} to send invoice to {recipient_email}...")
+            logger.info(f"[EMAIL SERVICE] Connecting via IPv4 to {self.smtp_server}:{self.smtp_port} for {recipient_email}...")
+            _IPv4SMTP, _IPv4SMTP_SSL = self._make_ipv4_smtp_classes()
 
             if self.smtp_port == 465:
-                with smtplib.SMTP_SSL(self.smtp_server, self.smtp_port, timeout=15) as server:
+                with _IPv4SMTP_SSL(self.smtp_server, self.smtp_port, timeout=15, context=ssl.create_default_context()) as server:
                     server.ehlo()
                     server.login(self.smtp_username, self.smtp_password)
                     server.send_message(msg)
             else:
-                with smtplib.SMTP(self.smtp_server, self.smtp_port, timeout=15) as server:
+                with _IPv4SMTP(self.smtp_server, self.smtp_port, timeout=15) as server:
                     server.ehlo()
-                    server.starttls()
+                    server.starttls(context=ssl.create_default_context())
                     server.ehlo()
                     server.login(self.smtp_username, self.smtp_password)
                     server.send_message(msg)
 
-            logger.info(f"[EMAIL SUCCESS] Successfully sent order invoice email to {recipient_email} for order #{order_id}")
-            print(f"\n==================================================")
-            print(f"[EMAIL SUCCESS] Invoice sent to: {recipient_email} (Order #{order_id})")
-            print(f"==================================================\n")
-            return True
+            logger.info(f"[EMAIL SUCCESS] Sent invoice email to {recipient_email} for order #{order_id}")
+            return True, f"Invoice email sent to {recipient_email}"
         except Exception as e:
-            logger.error(f"[EMAIL ERROR] Failed to send invoice email to {recipient_email}: {e}")
-            print(f"[EMAIL ERROR] {e}")
-            return False
+            err_detail = str(e)
+            if "101" in err_detail or "unreachable" in err_detail.lower() or "timed out" in err_detail.lower():
+                err_detail = (
+                    f"{e} — Render Free tier blocks outbound SMTP ports (465/587). "
+                    "Set GMAIL_WEBHOOK_URL (free Google Apps Script relay over HTTPS) or BREVO_API_KEY / RESEND_API_KEY on Render."
+                )
+            logger.error(f"[EMAIL ERROR] Failed to send invoice email to {recipient_email}: {err_detail}")
+            return False, err_detail
+
+    def send_order_invoice(self, order: Dict[str, Any]) -> bool:
+        ok, _ = self.send_order_invoice_with_details(order)
+        return ok
 
 email_service = EmailService()

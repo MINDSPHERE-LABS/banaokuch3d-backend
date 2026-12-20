@@ -1343,13 +1343,13 @@ async def send_order_invoice_admin(order_id: str, current_admin: dict = Depends(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Order does not contain a customer email address"
         )
-    sent = await asyncio.to_thread(email_service.send_order_invoice, order)
+    sent, detail_msg = await asyncio.to_thread(email_service.send_order_invoice_with_details, order)
     if not sent:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to dispatch invoice email. Please verify SMTP credentials (SMTP_PASSWORD)."
+            detail=detail_msg or "Failed to dispatch invoice email."
         )
-    return {"success": True, "message": f"Tax invoice bill email successfully dispatched to {email}"}
+    return {"success": True, "message": f"Order confirmation & invoice email sent to {email}"}
 
 
 @app.get("/api/settings")
