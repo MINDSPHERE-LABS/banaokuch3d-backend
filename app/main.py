@@ -340,6 +340,9 @@ async def upload_image(
         elif lower_name.endswith('.mov'): mime_type = 'video/quicktime'
         elif lower_name.endswith('.m4v'): mime_type = 'video/x-m4v'
         elif lower_name.endswith('.ogg'): mime_type = 'video/ogg'
+        elif lower_name.endswith('.gif'): mime_type = 'image/gif'
+        elif lower_name.endswith('.webp'): mime_type = 'image/webp'
+        elif lower_name.endswith('.png'): mime_type = 'image/png'
         else: mime_type = 'image/jpeg'
     target_folder = folder or request.query_params.get("folder") or "products"
 
