@@ -52,7 +52,7 @@ from app.models import (
     PaymentOrderCreateInput, PaymentVerifyInput,
     PaymentLinkCreateInput, PaymentLinkVerifyInput,
     OrderStatusUpdateInput, AdminLoginInput,
-    StoreSettings, ReviewCreate
+    StoreSettings, ReviewCreate, ProductReviewCreate
 )
 from app import crud
 from app.auth.routes import router as auth_router
@@ -595,6 +595,33 @@ async def delete_customer_review(review_id: str, current_admin: dict = Depends(g
             detail=f"Review with ID '{review_id}' not found"
         )
     return
+
+# --- Verified-Buyer Per-Product Reviews Routes ---
+@app.get("/api/products/{product_id}/reviews")
+async def get_product_reviews(product_id: str):
+    return await crud.get_product_reviews_bundle(product_id)
+
+@app.get("/api/products/{product_id}/review-eligibility")
+async def get_product_review_eligibility(product_id: str, current_user: dict = Depends(get_current_user)):
+    return await crud.get_user_review_eligibility(current_user["_id"], product_id)
+
+@app.post("/api/products/{product_id}/reviews", status_code=status.HTTP_201_CREATED)
+async def submit_verified_product_review(
+    product_id: str,
+    payload: ProductReviewCreate,
+    current_user: dict = Depends(get_current_user)
+):
+    if not payload.comment or len(payload.comment.strip()) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter a review comment (at least 3 characters)."
+        )
+    try:
+        return await crud.save_verified_product_review(current_user, product_id, payload)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
 
 # --- Auth Routes ---
 @app.post("/api/auth/register")

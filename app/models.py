@@ -315,5 +315,10 @@ class ReviewCreate(BaseModel):
     short_review: str
     image: str
 
+class ProductReviewCreate(BaseModel):
+    rating: int = 5
+    title: Optional[str] = None
+    comment: str
+
 
 

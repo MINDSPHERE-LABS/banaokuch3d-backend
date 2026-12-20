@@ -3,7 +3,7 @@ import secrets
 from bson import ObjectId
 from datetime import datetime
 from typing import List, Optional, Dict, Any
-from app.models import ProductCreate, ProductUpdate, StoreSettings, ReviewCreate
+from app.models import ProductCreate, ProductUpdate, StoreSettings, ReviewCreate, ProductReviewCreate
 from app.database import get_database
 
 def dump_model(model_obj, **kwargs):
@@ -966,6 +966,175 @@ async def delete_review(review_id: str) -> bool:
         return False
     res = await db.reviews.delete_one({"_id": oid})
     return res.deleted_count > 0
+
+
+# --- Verified-Buyer Product Reviews Operations ---
+def helper_product_review(rev: dict) -> dict:
+    created = rev.get("created_at")
+    return {
+        "id": str(rev["_id"]),
+        "product_id": str(rev.get("product_id", "")),
+        "product_slug": rev.get("product_slug", ""),
+        "user_id": str(rev.get("user_id", "")),
+        "author_name": rev.get("author_name") or "Verified Customer",
+        "rating": int(rev.get("rating", 5)),
+        "title": rev.get("title") or "",
+        "comment": rev.get("comment") or "",
+        "verified_purchase": bool(rev.get("verified_purchase", True)),
+        "created_at": created.isoformat() if isinstance(created, datetime) else str(created or ""),
+    }
+
+
+async def find_product_doc(identifier: str) -> Optional[dict]:
+    db = get_database()
+    if db is None or not identifier:
+        return None
+    if ObjectId.is_valid(identifier):
+        doc = await db.products.find_one({"_id": ObjectId(identifier)})
+        if doc:
+            return doc
+    return await db.products.find_one({"slug": identifier})
+
+
+async def has_user_purchased_product(user_id: str, product: dict) -> bool:
+    """Return True only if user has a confirmed (paid or COD, non-cancelled) order containing this product."""
+    db = get_database()
+    if db is None or not user_id or not product:
+        return False
+
+    target_id = str(product.get("_id") or "")
+    target_slug = (product.get("slug") or "").strip().lower()
+    target_sku = (product.get("SKU") or product.get("sku") or "").strip().lower()
+    target_title = (product.get("title") or "").strip().lower()
+
+    cursor = db.orders.find({"user_id": str(user_id)})
+    async for order in cursor:
+        status_val = (order.get("status") or "").strip().lower()
+        pay_status = (order.get("payment_status") or "").strip().lower()
+        pay_method = (order.get("payment_method") or "").strip().lower()
+
+        if status_val in ("pending payment", "cancelled", "failed"):
+            continue
+        is_cod = pay_method in ("cod", "cash on delivery", "cash_on_delivery")
+        is_confirmed = pay_status == "paid" or is_cod or status_val in ("processing", "confirmed", "shipped", "delivered", "paid")
+        if not is_confirmed:
+            continue
+
+        for item in order.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            item_pid = str(item.get("product_id") or item.get("id") or item.get("_id") or "").strip()
+            item_slug = (item.get("slug") or "").strip().lower()
+            item_sku = (item.get("sku") or item.get("SKU") or "").strip().lower()
+            item_title = (item.get("title") or "").strip().lower()
+
+            if (target_id and item_pid == target_id) or (target_slug and (item_pid.lower() == target_slug or item_slug == target_slug)):
+                return True
+            if target_sku and item_sku == target_sku:
+                return True
+            if target_title and item_title == target_title:
+                return True
+
+    return False
+
+
+async def get_product_reviews_bundle(identifier: str) -> dict:
+    db = get_database()
+    if db is None:
+        return {"reviews": [], "avg_rating": 0.0, "review_count": 0}
+    product = await find_product_doc(identifier)
+    if not product:
+        return {"reviews": [], "avg_rating": 0.0, "review_count": 0}
+
+    pid_str = str(product["_id"])
+    cursor = db.product_reviews.find({"product_id": pid_str}).sort("created_at", -1)
+    docs = await cursor.to_list(length=200)
+    reviews = [helper_product_review(r) for r in docs]
+    count = len(reviews)
+    avg = round(sum(r["rating"] for r in reviews) / count, 1) if count > 0 else 0.0
+    return {"reviews": reviews, "avg_rating": avg, "review_count": count}
+
+
+async def get_user_review_eligibility(user_id: str, identifier: str) -> dict:
+    db = get_database()
+    if db is None:
+        return {"has_purchased": False, "can_review": False, "already_reviewed": False, "existing_review": None}
+    product = await find_product_doc(identifier)
+    if not product:
+        return {"has_purchased": False, "can_review": False, "already_reviewed": False, "existing_review": None}
+
+    purchased = await has_user_purchased_product(user_id, product)
+    existing = await db.product_reviews.find_one({
+        "product_id": str(product["_id"]),
+        "user_id": str(user_id)
+    })
+    return {
+        "has_purchased": purchased,
+        "can_review": purchased,
+        "already_reviewed": existing is not None,
+        "existing_review": helper_product_review(existing) if existing else None
+    }
+
+
+async def save_verified_product_review(user: dict, identifier: str, payload: ProductReviewCreate) -> dict:
+    db = get_database()
+    if db is None:
+        raise RuntimeError("Database unavailable")
+    product = await find_product_doc(identifier)
+    if not product:
+        raise LookupError("Product not found")
+
+    user_id = str(user["_id"])
+    purchased = await has_user_purchased_product(user_id, product)
+    if not purchased:
+        raise PermissionError("Only customers who purchased this product can rate or review it.")
+
+    pid_str = str(product["_id"])
+    rating_val = max(1, min(5, int(payload.rating or 5)))
+    clean_name = (user.get("name") or "").strip() or "Verified Customer"
+    clean_title = (payload.title or "").strip()[:120]
+    clean_comment = payload.comment.strip()[:1500]
+    now = datetime.utcnow()
+
+    existing = await db.product_reviews.find_one({"product_id": pid_str, "user_id": user_id})
+    if existing:
+        await db.product_reviews.update_one(
+            {"_id": existing["_id"]},
+            {"$set": {
+                "author_name": clean_name,
+                "rating": rating_val,
+                "title": clean_title,
+                "comment": clean_comment,
+                "verified_purchase": True,
+                "updated_at": now
+            }}
+        )
+        saved = await db.product_reviews.find_one({"_id": existing["_id"]})
+    else:
+        res = await db.product_reviews.insert_one({
+            "product_id": pid_str,
+            "product_slug": product.get("slug") or "",
+            "user_id": user_id,
+            "author_name": clean_name,
+            "rating": rating_val,
+            "title": clean_title,
+            "comment": clean_comment,
+            "verified_purchase": True,
+            "created_at": now,
+            "updated_at": now
+        })
+        saved = await db.product_reviews.find_one({"_id": res.inserted_id})
+
+    bundle = await get_product_reviews_bundle(pid_str)
+    await db.products.update_one(
+        {"_id": product["_id"]},
+        {"$set": {"rating": bundle["avg_rating"], "review_count": bundle["review_count"]}}
+    )
+    return {
+        "review": helper_product_review(saved),
+        "avg_rating": bundle["avg_rating"],
+        "review_count": bundle["review_count"]
+    }
 
 
 
