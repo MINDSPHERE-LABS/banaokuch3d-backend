@@ -1,4 +1,4 @@
-import uuid
+import secrets
 from datetime import datetime
 from typing import Optional, Dict, Any
 from bson import ObjectId
@@ -50,7 +50,7 @@ async def create_dev_session(user_id: str) -> str:
     Session authentication is modular so JWT can replace it in production.
     """
     db = get_database()
-    token = uuid.uuid4().hex
+    token = secrets.token_urlsafe(32)
     session_doc = {
         "token": token,
         "user_id": user_id,
@@ -72,6 +72,7 @@ async def get_user_by_session(token: str) -> Optional[Dict[str, Any]]:
     user = await db.users.find_one({"_id": ObjectId(session["user_id"])})
     if user:
         user["_id"] = str(user["_id"])
+        user.pop("password", None)
     return user
 
 async def delete_session(token: str) -> bool:

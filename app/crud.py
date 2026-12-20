@@ -1,4 +1,5 @@
 import re
+import secrets
 from bson import ObjectId
 from datetime import datetime
 from typing import List, Optional, Dict, Any
@@ -11,6 +12,13 @@ def dump_model(model_obj, **kwargs):
     elif hasattr(model_obj, "dict"):
         return model_obj.dict(**kwargs)
     return dict(model_obj)
+
+def sanitize_user(user: Optional[dict]) -> Optional[dict]:
+    if not user:
+        return None
+    user["_id"] = str(user["_id"])
+    user.pop("password", None)
+    return user
 
 def helper_product(product) -> dict:
     if not product:
@@ -216,15 +224,15 @@ async def get_user_by_email(email: str) -> Optional[dict]:
         ]
     })
     if user:
-        user["_id"] = str(user["_id"])
-    return user
+        return sanitize_user(user)
+    return None
 
 async def get_user_by_phone(phone: str) -> Optional[dict]:
     db = get_database()
     user = await db.users.find_one({"phone": phone})
     if user:
-        user["_id"] = str(user["_id"])
-    return user
+        return sanitize_user(user)
+    return None
 
 async def dev_login_or_register(phone: str, name: Optional[str] = None) -> dict:
     db = get_database()
@@ -238,11 +246,11 @@ async def dev_login_or_register(phone: str, name: Optional[str] = None) -> dict:
             user_dict["name"] = name
         result = await db.users.insert_one(user_dict)
         user = await db.users.find_one({"_id": result.inserted_id})
-        user["_id"] = str(user["_id"])
+        return sanitize_user(user)
     elif name and not user.get("name"):
         await db.users.update_one({"_id": ObjectId(user["_id"])}, {"$set": {"name": name}})
         user["name"] = name
-    return user
+    return sanitize_user(user)
 
 async def update_user_profile(
     user_id: str,
@@ -270,9 +278,7 @@ async def update_user_profile(
         )
 
     user = await db.users.find_one({"_id": ObjectId(user_id)})
-    if user:
-        user["_id"] = str(user["_id"])
-    return user
+    return sanitize_user(user)
 
 async def register_user(user_data: UserRegister) -> Optional[dict]:
     db = get_database()
@@ -282,12 +288,12 @@ async def register_user(user_data: UserRegister) -> Optional[dict]:
         return None
     user_dict = dump_model(user_data)
     user_dict["email"] = clean_email
+    user_dict["role"] = "customer"
     user_dict["password"] = hash_password(user_data.password)
     user_dict["created_at"] = datetime.utcnow()
     result = await db.users.insert_one(user_dict)
     new_user = await db.users.find_one({"_id": result.inserted_id})
-    new_user["_id"] = str(new_user["_id"])
-    return new_user
+    return sanitize_user(new_user)
 
 async def seed_initial_admin_user():
     """Ensure at least one admin user exists in MongoDB database without resetting passwords."""
@@ -360,13 +366,12 @@ async def authenticate_user(email: str, password: str) -> Optional[dict]:
             if not stored_pw.startswith(("$2a$", "$2b$", "$2y$")):
                 new_hash = hash_password(password)
                 await db.users.update_one({"_id": user["_id"]}, {"$set": {"password": new_hash}})
-            user["_id"] = str(user["_id"])
-            return user
+            return sanitize_user(user)
     return None
 
 async def create_session(user_id: str) -> str:
     db = get_database()
-    token = uuid.uuid4().hex
+    token = secrets.token_urlsafe(32)
     session_doc = {
         "token": token,
         "user_id": user_id,
@@ -381,9 +386,7 @@ async def get_user_by_session(token: str) -> Optional[dict]:
     if not session:
         return None
     user = await db.users.find_one({"_id": ObjectId(session["user_id"])})
-    if user:
-        user["_id"] = str(user["_id"])
-    return user
+    return sanitize_user(user)
 
 async def get_cart(user_id: str) -> List[dict]:
     db = get_database()
@@ -533,7 +536,11 @@ async def create_order(user_id: str, order_data: OrderCreateInput) -> dict:
         if auto_offers:
             order_dict["applied_offers"] = auto_offers
     existing = await db.orders.find_one({"order_id": order_data.order_id})
+    is_cod = (order_data.payment_method or "").lower() in ("cod", "cash on delivery", "cash_on_delivery")
     if existing:
+        existing_uid = existing.get("user_id")
+        if existing_uid and existing_uid != user_id:
+            raise PermissionError("Cannot modify an order belonging to another account.")
         update_fields = {k: v for k, v in order_dict.items() if k not in ("_id", "created_at")}
         if "items" in update_fields and isinstance(update_fields["items"], list):
             await enrich_order_items_sku(db, update_fields["items"])
@@ -544,16 +551,24 @@ async def create_order(user_id: str, order_data: OrderCreateInput) -> dict:
                     skus.append(s)
             update_fields["skus"] = skus
             update_fields["sku_summary"] = ", ".join(skus)
-        # Preserve status if it was already updated to Processing or Paid by webhook!
-        if existing.get("status") in ("Processing", "Paid", "Confirmed"):
-            update_fields["status"] = existing.get("status")
+        # Only preserve "paid" if payment was already verified server-side on the existing order
         if existing.get("payment_status") == "paid":
             update_fields["payment_status"] = "paid"
+            if existing.get("status") in ("Processing", "Paid", "Confirmed"):
+                update_fields["status"] = existing.get("status")
+        elif not is_cod:
+            update_fields["payment_status"] = "pending"
+            update_fields["status"] = "Pending Payment"
             
         update_fields["updated_at"] = datetime.utcnow()
         await db.orders.update_one({"_id": existing["_id"]}, {"$set": update_fields})
         updated = await db.orders.find_one({"_id": existing["_id"]})
         return helper_order(updated)
+
+    # New orders cannot self-assert "paid" before Razorpay verification/webhook confirms payment
+    if not is_cod:
+        order_dict["payment_status"] = "pending"
+        order_dict["status"] = "Pending Payment"
 
     order_dict["created_at"] = datetime.utcnow()
     result = await db.orders.insert_one(order_dict)

@@ -1,4 +1,5 @@
 import os
+import html
 import ssl
 import time
 import socket
@@ -95,14 +96,14 @@ class EmailService:
         return text
 
     def generate_invoice_html(self, order: Dict[str, Any]) -> str:
-        order_id = order.get("order_id") or order.get("_id") or "N/A"
-        customer_name = order.get("name") or "Valued Customer"
-        customer_email = order.get("email") or ""
-        customer_phone = order.get("phone") or ""
-        address = order.get("address") or ""
-        payment_method = (order.get("payment_method") or "COD").upper()
-        payment_status = (order.get("payment_status") or "pending").capitalize()
-        order_status = order.get("status") or "Processing"
+        order_id = html.escape(str(order.get("order_id") or order.get("_id") or "N/A"))
+        customer_name = html.escape(str(order.get("name") or "Valued Customer"))
+        customer_email = html.escape(str(order.get("email") or ""))
+        customer_phone = html.escape(str(order.get("phone") or ""))
+        address = html.escape(str(order.get("address") or ""))
+        payment_method = html.escape(str((order.get("payment_method") or "COD").upper()))
+        payment_status = html.escape(str((order.get("payment_status") or "pending").capitalize()))
+        order_status = html.escape(str(order.get("status") or "Processing"))
         created_at = order.get("created_at") or "Today"
         if hasattr(created_at, "strftime"):
             created_at = created_at.strftime("%B %d, %Y - %I:%M %p")
@@ -116,16 +117,18 @@ class EmailService:
         items_rows_html = ""
         items_subtotal = 0.0
         for item in items:
-            title = item.get("title") or "Product Item"
+            raw_title = str(item.get("title") or "Product Item")
+            title = html.escape(raw_title)
             price = float(item.get("price") or 0.0)
             quantity = int(item.get("quantity") or 1)
-            selected_size = item.get("selected_size") or ""
-            thumbnail = item.get("thumbnail") or ""
+            selected_size = html.escape(str(item.get("selected_size") or ""))
+            raw_thumb = str(item.get("thumbnail") or "").strip()
+            safe_thumb = raw_thumb if (raw_thumb.startswith(("https://", "http://")) and '"' not in raw_thumb and "'" not in raw_thumb and "<" not in raw_thumb) else ""
             line_total = price * quantity
             items_subtotal += line_total
 
             size_badge = f'<br><span style="font-size: 11px; color: #64748b; background: #f1f5f9; padding: 2px 6px; border-radius: 4px;">Size: {selected_size}</span>' if selected_size else ""
-            img_html = f'<img src="{thumbnail}" alt="{title}" style="width: 48px; height: 48px; object-fit: cover; border-radius: 6px; margin-right: 12px; vertical-align: middle;">' if thumbnail and thumbnail.startswith("http") else ""
+            img_html = f'<img src="{html.escape(safe_thumb)}" alt="{title}" style="width: 48px; height: 48px; object-fit: cover; border-radius: 6px; margin-right: 12px; vertical-align: middle;">' if safe_thumb else ""
 
             items_rows_html += f"""
             <tr style="border-bottom: 1px solid #e2e8f0;">

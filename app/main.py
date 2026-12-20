@@ -332,8 +332,25 @@ async def upload_image(
     contents = await file.read()
     filename = file.filename or 'upload.jpg'
     lower_name = filename.lower()
-    mime_type = (file.content_type or '').strip()
+    allowed_exts = ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.mp4', '.webm', '.mov', '.m4v', '.ogg')
+    if not lower_name.endswith(allowed_exts):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file type. Allowed: JPG, PNG, WEBP, GIF, AVIF, MP4, WEBM, MOV."
+        )
+    mime_type = (file.content_type or '').strip().lower()
+    if mime_type in ('image/svg+xml', 'text/html', 'application/javascript', 'text/javascript'):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Executable/scripted file formats are not allowed."
+        )
     is_video = mime_type.startswith('video/') or lower_name.endswith(('.mp4', '.webm', '.mov', '.m4v', '.ogg'))
+    max_bytes = (50 * 1024 * 1024) if is_video else (15 * 1024 * 1024)
+    if len(contents) > max_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File too large. Max allowed is {'50MB' if is_video else '15MB'}."
+        )
     if not mime_type or mime_type == 'application/octet-stream':
         if lower_name.endswith('.mp4'): mime_type = 'video/mp4'
         elif lower_name.endswith('.webm'): mime_type = 'video/webm'
@@ -581,7 +598,14 @@ async def delete_customer_review(review_id: str, current_admin: dict = Depends(g
 
 # --- Auth Routes ---
 @app.post("/api/auth/register")
-async def register(user_data: UserRegister):
+async def register(user_data: UserRegister, request: Request):
+    client_ip = get_client_ip(request)
+    rate_limiter.check_rate_limit(
+        identifier=f"user_register:{client_ip}",
+        max_requests=5,
+        window_seconds=120,
+        custom_message="Too many registration attempts. Please wait 2 minutes (120 seconds)."
+    )
     user = await crud.register_user(user_data)
     if not user:
         raise HTTPException(
@@ -643,6 +667,11 @@ otp_store = {}
 
 @app.post("/api/auth/otp/send")
 async def send_otp(payload: UserOTPSend, request: Request):
+    if is_prod:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Legacy OTP endpoint is disabled in production."
+        )
     client_ip = get_client_ip(request)
     rate_limiter.check_rate_limit(
         identifier=f"otp_send:{client_ip}:{payload.phone}",
@@ -668,6 +697,11 @@ async def send_otp(payload: UserOTPSend, request: Request):
 
 @app.post("/api/auth/otp/verify")
 async def verify_otp(payload: UserOTPVerify, request: Request):
+    if is_prod:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Legacy OTP endpoint is disabled in production."
+        )
     client_ip = get_client_ip(request)
     rate_limiter.check_rate_limit(
         identifier=f"otp_verify:{client_ip}:{payload.phone}",
@@ -761,6 +795,11 @@ async def create_razorpay_order(payload: PaymentOrderCreateInput, request: Reque
         window_seconds=60,
         custom_message="Too many checkout order attempts. Please wait 1 minute."
     )
+    if payload.amount <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Payment amount must be greater than zero."
+        )
     receipt_id = payload.receipt or f"rcpt_{int(datetime.utcnow().timestamp())}"
     res = await razorpay_service.create_razorpay_order(payload.amount, receipt_id)
     if not res.get("success"):
@@ -843,6 +882,13 @@ async def verify_razorpay_payment(payload: PaymentVerifyInput, background_tasks:
             detail="Invalid Razorpay payment signature verification failed"
         )
 
+    existing_for_verify = await crud.get_order_by_identifier(payload.razorpay_order_id)
+    if existing_for_verify and existing_for_verify.get("user_id") and existing_for_verify.get("user_id") != current_user["_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cannot verify payment for another user's order."
+        )
+
     updated_order = await crud.update_order_payment_status(
         identifier=payload.razorpay_order_id,
         payment_status="paid",
@@ -875,8 +921,18 @@ async def create_payment_link_endpoint(payload: PaymentLinkCreateInput, request:
         window_seconds=60,
         custom_message="Too many checkout link attempts. Please wait 1 minute."
     )
+    if payload.amount <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Payment amount must be greater than zero."
+        )
     # Pre-create pending order in DB so webhook can find it instantly when payment completes
     existing_order = await crud.get_order_by_identifier(payload.receipt)
+    if existing_order and existing_order.get("user_id") and existing_order.get("user_id") != current_user["_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Order reference belongs to another account."
+        )
     if not existing_order:
         try:
             pending_data = OrderCreateInput(
@@ -938,6 +994,12 @@ async def verify_payment_link_endpoint(payload: PaymentLinkVerifyInput, backgrou
         )
 
     if payload.razorpay_payment_link_status == "paid":
+        existing_link_order = await crud.get_order_by_identifier(payload.razorpay_payment_link_reference_id)
+        if existing_link_order and existing_link_order.get("user_id") and existing_link_order.get("user_id") != current_user["_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot verify payment link for another user's order."
+            )
         updated_order = await crud.update_order_payment_status(
             identifier=payload.razorpay_payment_link_reference_id,
             payment_status="paid",
@@ -1109,10 +1171,13 @@ async def create_new_order(payload: OrderCreateInput, background_tasks: Backgrou
         window_seconds=60,
         custom_message="Too many orders placed in a short window. Please wait 1 minute."
     )
-    order = await crud.create_order(current_user["_id"], payload)
+    try:
+        order = await crud.create_order(current_user["_id"], payload)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if order:
         is_cod = payload.payment_method.lower() in ("cod", "cash on delivery", "cash_on_delivery")
-        is_paid = payload.payment_status.lower() == "paid"
+        is_paid = (order.get("payment_status") or "").lower() == "paid"
 
         if is_cod or is_paid:
             background_tasks.add_task(
@@ -1224,11 +1289,20 @@ def get_live_visitors_data() -> Dict[str, Any]:
 
 @app.post("/api/analytics/heartbeat")
 async def visitor_heartbeat(payload: VisitorHeartbeatInput):
+    vid = (payload.visitor_id or "").strip()[:128]
+    if not vid:
+        return {"status": "ignored"}
     now = time.time()
-    _active_visitors[payload.visitor_id] = {
+    # Prune stale visitors and bound in-memory dict size
+    expired_ids = [k for k, v in _active_visitors.items() if now - v.get("last_seen", 0) > VISITOR_TTL_SECONDS]
+    for k in expired_ids:
+        del _active_visitors[k]
+    if len(_active_visitors) >= 5000 and vid not in _active_visitors:
+        return {"status": "ok", "live_count": len(_active_visitors)}
+    _active_visitors[vid] = {
         "last_seen": now,
-        "page": payload.page or "/",
-        "title": payload.title or "Banaokuch3D"
+        "page": (payload.page or "/")[:256],
+        "title": (payload.title or "Banaokuch3D")[:256]
     }
     return {"status": "ok", "live_count": len(_active_visitors)}
 
