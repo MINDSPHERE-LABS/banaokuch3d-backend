@@ -47,11 +47,11 @@ class EmailService:
 
     @property
     def gmail_webhook_url(self) -> str:
-        return os.getenv("GMAIL_WEBHOOK_URL", "").strip()
+        return os.getenv("GMAIL_WEBHOOK_URL", "").strip().strip('"').strip("'")
 
     @property
     def gmail_webhook_secret(self) -> str:
-        return os.getenv("GMAIL_WEBHOOK_SECRET", "").strip()
+        return os.getenv("GMAIL_WEBHOOK_SECRET", "").strip().strip('"').strip("'")
 
     @property
     def resend_api_key(self) -> str:
