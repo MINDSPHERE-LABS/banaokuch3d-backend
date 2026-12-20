@@ -48,6 +48,15 @@ class CloudflareR2Service:
             domain = f"https://{domain}"
         return domain
 
+    @property
+    def key_prefix(self) -> str:
+        explicit = os.getenv("R2_KEY_PREFIX", "").strip().strip('"\'').strip("/")
+        if explicit:
+            return explicit
+        if self.bucket_name == "makewithmojo-images":
+            return "banaokuch3d"
+        return ""
+
     def is_configured(self) -> bool:
         load_dotenv()
 
@@ -116,7 +125,12 @@ class CloudflareR2Service:
             '.png': 'image/png',
             '.avif': 'image/avif',
             '.gif': 'image/gif',
-            '.svg': 'image/svg+xml'
+            '.svg': 'image/svg+xml',
+            '.mp4': 'video/mp4',
+            '.webm': 'video/webm',
+            '.mov': 'video/quicktime',
+            '.m4v': 'video/x-m4v',
+            '.ogg': 'video/ogg',
         }
         resolved_content_type = mime_map.get(ext, content_type or 'image/jpeg')
 
@@ -133,10 +147,11 @@ class CloudflareR2Service:
         clean_base = re.sub(r'[\s_]+', '-', base_name)
         clean_base = re.sub(r'[^a-zA-Z0-9\-\.]', '', clean_base).strip('-')
         if not clean_base:
-            clean_base = f"image-{uuid.uuid4().hex[:6]}"
+            clean_base = "media"
 
-        clean_filename = f"{clean_base}{ext}"
-        object_key = f"{clean_folder}/{clean_filename}"
+        clean_filename = f"{uuid.uuid4().hex[:8]}_{clean_base}{ext}"
+        prefix = self.key_prefix
+        object_key = f"{prefix}/{clean_folder}/{clean_filename}" if prefix else f"{clean_folder}/{clean_filename}"
 
         try:
             client = self.get_client()
@@ -147,7 +162,8 @@ class CloudflareR2Service:
                 Bucket=self.bucket_name,
                 Key=object_key,
                 Body=file_bytes,
-                ContentType=resolved_content_type
+                ContentType=resolved_content_type,
+                CacheControl="public, max-age=31536000, immutable"
             )
             public_url = f"{self.public_domain}/{object_key}"
             logger.info(f"[R2 UPLOAD SUCCESS] Image uploaded to R2 CDN: {public_url}")
