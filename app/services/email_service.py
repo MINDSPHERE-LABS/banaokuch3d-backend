@@ -305,12 +305,11 @@ class EmailService:
                     timeout=20.0,
                 )
                 if resp.status_code in (200, 201):
-                    data = {}
                     try:
                         data = resp.json()
                     except Exception:
-                        pass
-                    if data.get("ok", True) and not data.get("error"):
+                        return False, "Gmail Webhook returned non-JSON (check Apps Script 'Who has access: Anyone' & authorization)."
+                    if data.get("ok") is True and not data.get("error"):
                         return True, "Sent via Gmail Apps Script HTTPS Relay"
                     return False, f"Gmail Webhook error: {data.get('error') or resp.text[:200]}"
                 return False, f"Gmail Webhook HTTP {resp.status_code}: {resp.text[:200]}"
@@ -405,8 +404,7 @@ class EmailService:
                 logger.info(f"[EMAIL SUCCESS] {info} -> {recipient_email} (Order #{order_id})")
                 return True, info
             logger.warning(f"[EMAIL RELAY WARNING] {info}")
-            if not (self.smtp_username and self.smtp_password):
-                return False, info
+            return False, info
 
         # 2) Direct IPv4 SMTP fallback
         try:
