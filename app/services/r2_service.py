@@ -53,7 +53,7 @@ class CloudflareR2Service:
         explicit = os.getenv("R2_KEY_PREFIX", "").strip().strip('"\'').strip("/")
         if explicit:
             return explicit
-        if self.bucket_name == "makewithmojo-images":
+        if self.bucket_name in ("makewithmojo-images", "printokiyo-storage"):
             return "banaokuch3d"
         return ""
 

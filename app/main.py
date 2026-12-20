@@ -59,6 +59,7 @@ from app.auth.routes import router as auth_router
 from app.services.razorpay_service import razorpay_service
 from app.services.whatsapp_service import whatsapp_service
 from app.services.r2_service import r2_service, BOTO3_AVAILABLE
+from app.services.r2_migration import migrate_legacy_media_to_active_r2, run_startup_r2_migration
 from app.services.email_service import email_service
 
 from app.auth.rate_limiter import rate_limiter, get_client_ip
@@ -76,6 +77,8 @@ async def lifespan(app: FastAPI):
     # Connect to MongoDB and seed initial admin user if not present
     await connect_to_mongo()
     await crud.seed_initial_admin_user()
+    if r2_service.is_configured():
+        asyncio.create_task(run_startup_r2_migration())
     yield
     # Shutdown: Close Connection
     await close_mongo_connection()
@@ -314,6 +317,10 @@ async def get_r2_status(
             logger.error(f"[R2 STATUS TEST ERROR] {e}")
             
     return diagnostics
+
+@app.post("/api/admin/migrate-r2")
+async def trigger_admin_r2_migration(current_admin: dict = Depends(get_current_admin_user)):
+    return await migrate_legacy_media_to_active_r2()
 
 @app.post("/api/upload")
 async def upload_image(
