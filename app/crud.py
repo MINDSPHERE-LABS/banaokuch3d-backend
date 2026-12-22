@@ -61,7 +61,25 @@ async def get_products(
         elif "meme" in clean_lower or "funny" in clean_lower or "humor" in clean_lower:
             query["category"] = {"$regex": "meme|funny|humor", "$options": "i"}
         elif clean_lower in ["custom 3d prints", "custom 3d print", "custom 3d logo upload"]:
-            query["category"] = {"$regex": r"^custom[\s_-]*3d[\s_-]*(prints?|logo[\s_-]*upload)$", "$options": "i"}
+            query["$or"] = [
+                {"category": {"$regex": r"custom[\s_-]*3d", "$options": "i"}},
+                {"allow_photo_upload": True}
+            ]
+        elif clean_lower in ["logo signs", "logo sign"]:
+            query["$or"] = [
+                {"category": {"$regex": r"^(logo\s*signs?|special\s*edition|.*logo.*|desk\s*stand.*)$", "$options": "i"}},
+                {"title": {"$regex": r"(logo|sign|desk|collectible|medallion)", "$options": "i"}}
+            ]
+        elif clean_lower in ["lamp / light box", "lamp/light box", "lamp / ligh box"]:
+            query["$or"] = [
+                {"category": {"$regex": r"(lamp|light\s*box|lightbox|backlit)", "$options": "i"}},
+                {"title": {"$regex": r"(lamp|light\s*box|lightbox)", "$options": "i"}}
+            ]
+        elif clean_lower in ["custom name / signs / logo", "custom name/signs/logo"]:
+            query["$or"] = [
+                {"category": {"$regex": r"(custom\s*name|nameplate|signage|customization)", "$options": "i"}},
+                {"title": {"$regex": r"(custom\s*name|nameplate|signage)", "$options": "i"}}
+            ]
         else:
             pattern = re.escape(clean_cat).replace(r"\/", "[/ ]*").replace(r"\ ", r"[\s_-]*")
             pattern = re.sub(r'posters?', 'posters?', pattern, flags=re.IGNORECASE)
