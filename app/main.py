@@ -854,6 +854,33 @@ async def create_razorpay_order(payload: PaymentOrderCreateInput, request: Reque
     return res
 
 _whatsapp_dispatched = set()
+_owner_whatsapp_dispatched = set()
+
+async def send_owner_alert_once(order_id: str, payment_method: str, customer_phone: str):
+    if not order_id:
+        return
+    clean_id = str(order_id).strip()
+    if clean_id in _owner_whatsapp_dispatched:
+        return
+    should_send = await crud.mark_owner_whatsapp_sent(clean_id)
+    if not should_send:
+        return
+    _owner_whatsapp_dispatched.add(clean_id)
+
+    res = await whatsapp_service.send_owner_new_order_alert(
+        order_id=clean_id,
+        payment_method=payment_method,
+        customer_phone=customer_phone,
+    )
+    if not res.get("sent"):
+        _owner_whatsapp_dispatched.discard(clean_id)
+        db = crud.get_database()
+        if db is not None:
+            await db.orders.update_one(
+                {"$or": [{"order_id": clean_id}, {"receipt": clean_id}]},
+                {"$unset": {"owner_whatsapp_sent": ""}}
+            )
+        logger.warning(f"[OWNER WA ALERT SKIPPED/FAILED] #{clean_id}: {res}")
 
 async def send_whatsapp_once(order_id: str, phone: str, name: str, grand_total: float):
     if not order_id or not phone:
@@ -951,6 +978,12 @@ async def verify_razorpay_payment(payload: PaymentVerifyInput, background_tasks:
         background_tasks.add_task(
             send_email_invoice_once,
             order=updated_order
+        )
+        background_tasks.add_task(
+            send_owner_alert_once,
+            order_id=order_id,
+            payment_method=updated_order.get("payment_method", "Online"),
+            customer_phone=updated_order.get("phone", "")
         )
 
 
@@ -1063,6 +1096,12 @@ async def verify_payment_link_endpoint(payload: PaymentLinkVerifyInput, backgrou
                 send_email_invoice_once,
                 order=updated_order
             )
+            background_tasks.add_task(
+                send_owner_alert_once,
+                order_id=order_id,
+                payment_method=updated_order.get("payment_method", "Razorpay UPI"),
+                customer_phone=updated_order.get("phone", "")
+            )
 
 
 
@@ -1130,6 +1169,12 @@ async def razorpay_webhook(request: Request, background_tasks: BackgroundTasks):
                     send_email_invoice_once,
                     order=updated_order
                 )
+                background_tasks.add_task(
+                    send_owner_alert_once,
+                    order_id=order_id,
+                    payment_method=updated_order.get("payment_method", "Online"),
+                    customer_phone=updated_order.get("phone", "")
+                )
                 break
 
 
@@ -1192,6 +1237,12 @@ async def razorpay_webhook(request: Request, background_tasks: BackgroundTasks):
                     send_email_invoice_once,
                     order=updated_order
                 )
+                background_tasks.add_task(
+                    send_owner_alert_once,
+                    order_id=order_id,
+                    payment_method=updated_order.get("payment_method", "Razorpay UPI"),
+                    customer_phone=updated_order.get("phone", "")
+                )
 
     elif event_type in ("payment_link.cancelled", "payment_link.expired"):
         link_entity = payload.get("payment_link", {}).get("entity", {})
@@ -1234,6 +1285,12 @@ async def create_new_order(payload: OrderCreateInput, background_tasks: Backgrou
             background_tasks.add_task(
                 send_email_invoice_once,
                 order=order
+            )
+            background_tasks.add_task(
+                send_owner_alert_once,
+                order_id=payload.order_id,
+                payment_method=payload.payment_method,
+                customer_phone=payload.phone
             )
     return order
 
@@ -1445,6 +1502,27 @@ async def resend_order_confirmation(order_id: str, current_admin: dict = Depends
         email_sent = await asyncio.to_thread(email_service.send_order_invoice, order)
 
     return {"success": True, "whatsapp_res": whatsapp_res, "email_sent": email_sent}
+
+
+@app.post("/api/admin/orders/{order_id}/notify-owner")
+async def notify_owner_new_order_admin(order_id: str, current_admin: dict = Depends(get_current_admin_user)):
+    order = await crud.get_order_by_identifier(order_id)
+    if not order:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Order with ID '{order_id}' not found"
+        )
+    res = await whatsapp_service.send_owner_new_order_alert(
+        order_id=order.get("order_id") or order_id,
+        payment_method=order.get("payment_method", "COD"),
+        customer_phone=order.get("phone", "")
+    )
+    if not res.get("sent"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=res.get("reason") or res.get("error") or "Failed to send owner WhatsApp alert"
+        )
+    return {"success": True, "message": f"New order WhatsApp alert sent to {res.get('to')}", "whatsapp_res": res}
 
 
 @app.post("/api/admin/orders/{order_id}/send-invoice")

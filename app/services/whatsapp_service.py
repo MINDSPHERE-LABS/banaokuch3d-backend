@@ -31,6 +31,14 @@ class WhatsAppService:
         return os.getenv("WHATSAPP_ORDER_TEMPLATE_NAME", "order_confirmation_v1").strip()
 
     @property
+    def new_order_template_name(self) -> str:
+        return os.getenv("NEW_ORDER", "new_order").strip()
+
+    @property
+    def owner_mobile_number(self) -> str:
+        return os.getenv("MOB_NUMBER", "").strip()
+
+    @property
     def template_lang(self) -> str:
         return os.getenv("WHATSAPP_TEMPLATE_LANG", "en").strip()
 
@@ -394,6 +402,98 @@ class WhatsAppService:
 
         except Exception as e:
             logger.exception("Failed to send WhatsApp order confirmation message")
+            return {"sent": False, "error": str(e)}
+
+    async def send_owner_new_order_alert(
+        self,
+        order_id: str,
+        payment_method: str,
+        customer_phone: str,
+        target_phone: str = ""
+    ) -> Dict[str, Any]:
+        """
+        Sends NEW_ORDER Meta WhatsApp template alert to the owner's personal mobile (MOB_NUMBER).
+        Template body params: {{1}} Order ID, {{2}} Order Method, {{3}} Customer Mobile.
+        """
+        recipient_raw = (target_phone or self.owner_mobile_number).strip()
+        if not recipient_raw:
+            return {"sent": False, "reason": "Missing MOB_NUMBER in environment"}
+
+        clean_owner_phone = "".join(filter(str.isdigit, recipient_raw))
+        if len(clean_owner_phone) == 10:
+            clean_owner_phone = "91" + clean_owner_phone
+
+        template_name = self.new_order_template_name
+        if not template_name:
+            return {"sent": False, "reason": "Missing NEW_ORDER template name in environment"}
+
+        if not self.phone_number_id or not self.access_token:
+            return {"sent": False, "reason": "Missing WHATSAPP_PHONE_NUMBER_ID or WHATSAPP_ACCESS_TOKEN in environment"}
+
+        raw_method = (payment_method or "").strip()
+        if raw_method.lower() in ("cod", "cash on delivery", "cash_on_delivery"):
+            method_label = "COD"
+        elif raw_method:
+            method_label = raw_method
+        else:
+            method_label = "Online"
+
+        clean_customer_phone = (customer_phone or "").strip() or "N/A"
+        url = f"https://graph.facebook.com/{self.api_version}/{self.phone_number_id}/messages"
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json"
+        }
+
+        base_lang = self.template_lang or "en"
+        alt_lang = "en_US" if base_lang == "en" else "en"
+        last_resp = None
+        last_resp_data: Dict[str, Any] = {}
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                for lang in [base_lang, alt_lang]:
+                    payload = {
+                        "messaging_product": "whatsapp",
+                        "to": clean_owner_phone,
+                        "type": "template",
+                        "template": {
+                            "name": template_name,
+                            "language": {"code": lang},
+                            "components": [
+                                {
+                                    "type": "body",
+                                    "parameters": [
+                                        {"type": "text", "text": str(order_id)},
+                                        {"type": "text", "text": method_label},
+                                        {"type": "text", "text": clean_customer_phone}
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                    response = await client.post(url, headers=headers, json=payload)
+                    resp_data = response.json()
+                    last_resp = response
+                    last_resp_data = resp_data
+
+                    if response.status_code in (200, 201):
+                        logger.info(
+                            f"Owner NEW_ORDER WhatsApp alert sent to {clean_owner_phone} for order #{order_id} ({template_name}, {lang})"
+                        )
+                        return {"sent": True, "to": clean_owner_phone, "template": template_name, "meta_response": resp_data}
+
+                    err_code = resp_data.get("error", {}).get("code")
+                    err_msg = resp_data.get("error", {}).get("message", "")
+                    logger.warning(f"[OWNER ALERT ATTEMPT FAILED] {template_name} ({lang}): {err_code} {err_msg}")
+                    if err_code not in (132001, 131058) and "translation" not in err_msg.lower():
+                        break
+
+            err_detail = last_resp_data.get("error", {})
+            err_msg = err_detail.get("message", f"HTTP {last_resp.status_code if last_resp else 'unknown'}")
+            return {"sent": False, "status_code": last_resp.status_code if last_resp else 500, "error": err_msg, "meta_response": last_resp_data}
+        except Exception as e:
+            logger.exception("Failed to send owner NEW_ORDER WhatsApp alert")
             return {"sent": False, "error": str(e)}
 
 whatsapp_service = WhatsAppService()
