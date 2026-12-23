@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException, status, Query, File, UploadFile, Depends, Header, Request, BackgroundTasks, Form, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from typing import List, Optional, Dict, Any
 from collections import defaultdict
@@ -172,6 +173,8 @@ DEV_LAN_ORIGIN_REGEX = (
     if not is_prod
     else None
 )
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -205,7 +208,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 async def get_product_image(filename: str):
     file_path = os.path.join(UPLOAD_DIR, filename)
     if os.path.exists(file_path) and os.path.isfile(file_path):
-        return FileResponse(file_path)
+        return FileResponse(file_path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
     raise HTTPException(status_code=404, detail="Image not found")
 
 app.mount("/images", StaticFiles(directory=IMAGES_DIR), name="images")
@@ -215,10 +218,10 @@ async def get_frontend_cat_asset(filename: str):
     if os.path.exists(FRONTEND_PUBLIC_DIR):
         file_path = os.path.join(FRONTEND_PUBLIC_DIR, f"cat-{filename}")
         if os.path.exists(file_path) and os.path.isfile(file_path):
-            return FileResponse(file_path)
+            return FileResponse(file_path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
     backend_img = os.path.join(IMAGES_DIR, f"cat-{filename}")
     if os.path.exists(backend_img) and os.path.isfile(backend_img):
-        return FileResponse(backend_img)
+        return FileResponse(backend_img, headers={"Cache-Control": "public, max-age=31536000, immutable"})
     raise HTTPException(status_code=404, detail="File not found")
 
 app.include_router(auth_router)
@@ -429,6 +432,7 @@ async def upload_image(
 
 @app.get("/api/products")
 async def list_products(
+    response: Response,
     category: Optional[str] = None,
     tag: Optional[str] = None,
     featured: Optional[bool] = None,
@@ -436,8 +440,10 @@ async def list_products(
     best_seller: Optional[bool] = None,
     search: Optional[str] = None,
     limit: int = Query(default=200, ge=1, le=2000),
-    skip: int = Query(default=0, ge=0)
+    skip: int = Query(default=0, ge=0),
+    summary: bool = Query(default=False)
 ):
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=300"
     products = await crud.get_products(
         category=category,
         tag=tag,
@@ -446,7 +452,8 @@ async def list_products(
         best_seller=best_seller,
         search=search,
         limit=limit,
-        skip=skip
+        skip=skip,
+        summary=summary
     )
     return products
 
@@ -456,7 +463,8 @@ async def get_next_product_sku():
     return {"next_sku": next_sku}
 
 @app.get("/api/products/slug/{slug}", response_model=Product)
-async def get_product_by_slug(slug: str):
+async def get_product_by_slug(slug: str, response: Response):
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=300"
     product = await crud.get_product_by_slug(slug)
     if not product:
         raise HTTPException(
@@ -465,7 +473,8 @@ async def get_product_by_slug(slug: str):
         )
     return product
 @app.get("/api/products/{product_id}", response_model=Product)
-async def get_product(product_id: str):
+async def get_product(product_id: str, response: Response):
+    response.headers["Cache-Control"] = "public, max-age=30, stale-while-revalidate=300"
     product = await crud.get_product_by_id(product_id)
     if not product:
         raise HTTPException(
@@ -585,7 +594,8 @@ async def delete_product(product_id: str, current_admin: dict = Depends(get_curr
 
 # --- Customer Reviews Routes ---
 @app.get("/api/reviews")
-async def get_customer_reviews():
+async def get_customer_reviews(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     return await crud.get_reviews()
 
 @app.post("/api/reviews", status_code=status.HTTP_201_CREATED)
@@ -1549,7 +1559,8 @@ async def send_order_invoice_admin(order_id: str, current_admin: dict = Depends(
 
 
 @app.get("/api/settings")
-async def get_settings():
+async def get_settings(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     settings = await crud.get_store_settings()
     return settings
 

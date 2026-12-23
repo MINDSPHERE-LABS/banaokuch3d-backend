@@ -45,7 +45,8 @@ async def get_products(
     published_only: bool = True,
     search: Optional[str] = None,
     limit: int = 50,
-    skip: int = 0
+    skip: int = 0,
+    summary: bool = False
 ) -> List[dict]:
     db = get_database()
     query: Dict[str, Any] = {}
@@ -112,7 +113,8 @@ async def get_products(
             {"tags": {"$regex": search, "$options": "i"}}
         ]
 
-    cursor = db.products.find(query).sort([("pinned_to_top", -1), ("created_at", -1)]).skip(skip).limit(limit)
+    projection = {"description": 0, "specifications": 0, "gallery": 0} if summary else None
+    cursor = db.products.find(query, projection).sort([("pinned_to_top", -1), ("created_at", -1)]).skip(skip).limit(limit)
     products = []
     async for product in cursor:
         products.append(helper_product(product))
