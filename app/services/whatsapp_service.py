@@ -39,6 +39,11 @@ class WhatsAppService:
         return os.getenv("MOB_NUMBER", "").strip()
 
     @property
+    def business_number(self) -> str:
+        digits = "".join(filter(str.isdigit, os.getenv("WHATSAPP_BUSINESS_NUMBER", "917620593537")))
+        return digits or "917620593537"
+
+    @property
     def template_lang(self) -> str:
         return os.getenv("WHATSAPP_TEMPLATE_LANG", "en").strip()
 
@@ -494,6 +499,42 @@ class WhatsAppService:
             return {"sent": False, "status_code": last_resp.status_code if last_resp else 500, "error": err_msg, "meta_response": last_resp_data}
         except Exception as e:
             logger.exception("Failed to send owner NEW_ORDER WhatsApp alert")
+            return {"sent": False, "error": str(e)}
+
+    async def send_text_message(self, phone: str, body: str) -> Dict[str, Any]:
+        """Send a plain text reply inside an active 24h user-initiated WhatsApp window (no template needed)."""
+        if not self.access_token:
+            logger.warning("Missing WHATSAPP_ACCESS_TOKEN; cannot send WhatsApp text reply.")
+            return {"sent": False, "error": "Missing WHATSAPP_ACCESS_TOKEN"}
+
+        clean_phone = "".join(filter(str.isdigit, str(phone or "")))
+        if len(clean_phone) < 10:
+            return {"sent": False, "error": "Invalid recipient phone number"}
+
+        url = f"https://graph.facebook.com/{self.api_version}/{self.phone_number_id}/messages"
+        headers = {
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": clean_phone,
+            "type": "text",
+            "text": {"preview_url": False, "body": body},
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(url, headers=headers, json=payload)
+                resp_data = response.json()
+                if response.status_code in (200, 201):
+                    logger.info(f"WhatsApp text reply sent to {clean_phone}")
+                    return {"sent": True, "to": clean_phone, "meta_response": resp_data}
+                err_msg = resp_data.get("error", {}).get("message", f"HTTP {response.status_code}")
+                logger.warning(f"WhatsApp text reply failed for {clean_phone}: {err_msg}")
+                return {"sent": False, "status_code": response.status_code, "error": err_msg, "meta_response": resp_data}
+        except Exception as e:
+            logger.exception("Failed to send WhatsApp text reply")
             return {"sent": False, "error": str(e)}
 
 whatsapp_service = WhatsAppService()
