@@ -56,6 +56,7 @@ from app.models import (
     StoreSettings, ReviewCreate, ProductReviewCreate
 )
 from app import crud
+from app.auth import auth_service
 from app.auth.routes import router as auth_router
 from app.services.razorpay_service import razorpay_service
 from app.services.whatsapp_service import whatsapp_service
@@ -250,6 +251,26 @@ async def get_current_user(authorization: Optional[str] = Header(None)):
             detail="Session has expired or is invalid"
         )
     return user
+
+
+async def get_optional_user(authorization: Optional[str] = Header(None)) -> Optional[dict]:
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    token = authorization.split(" ")[1].strip()
+    if not token:
+        return None
+    return await crud.get_user_by_session(token)
+
+
+async def resolve_checkout_user_id(current_user: Optional[dict], phone: Optional[str]) -> str:
+    if current_user and current_user.get("_id"):
+        return str(current_user["_id"])
+    digits = "".join(filter(str.isdigit, str(phone or "")))
+    if len(digits) >= 10:
+        guest_user = await auth_service.get_or_create_user(digits)
+        if guest_user and guest_user.get("_id"):
+            return str(guest_user["_id"])
+    return "guest"
 
 async def get_current_admin_user(
     authorization: Optional[str] = Header(None),
@@ -844,7 +865,7 @@ async def get_payment_config():
     }
 
 @app.post("/api/payment/create-order")
-async def create_razorpay_order(payload: PaymentOrderCreateInput, request: Request, current_user: dict = Depends(get_current_user)):
+async def create_razorpay_order(payload: PaymentOrderCreateInput, request: Request, current_user: Optional[dict] = Depends(get_optional_user)):
     client_ip = get_client_ip(request)
     rate_limiter.check_rate_limit(
         identifier=f"pay_order:{client_ip}",
@@ -954,7 +975,7 @@ async def send_email_invoice_once(order: dict):
         print(f"[EMAIL DUP PREVENTED] Invoice email already sent for order: {order_id}")
 
 @app.post("/api/payment/verify")
-async def verify_razorpay_payment(payload: PaymentVerifyInput, background_tasks: BackgroundTasks, current_user: dict = Depends(get_current_user)):
+async def verify_razorpay_payment(payload: PaymentVerifyInput, background_tasks: BackgroundTasks, current_user: Optional[dict] = Depends(get_optional_user)):
     valid = razorpay_service.verify_payment_signature(
         payload.razorpay_order_id,
         payload.razorpay_payment_id,
@@ -967,7 +988,7 @@ async def verify_razorpay_payment(payload: PaymentVerifyInput, background_tasks:
         )
 
     existing_for_verify = await crud.get_order_by_identifier(payload.razorpay_order_id)
-    if existing_for_verify and existing_for_verify.get("user_id") and existing_for_verify.get("user_id") != current_user["_id"]:
+    if current_user and existing_for_verify and existing_for_verify.get("user_id") and existing_for_verify.get("user_id") != current_user["_id"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Cannot verify payment for another user's order."
@@ -1003,7 +1024,7 @@ async def verify_razorpay_payment(payload: PaymentVerifyInput, background_tasks:
     return {"success": True, "message": "Razorpay payment verified successfully", "order": updated_order}
 
 @app.post("/api/payment/create-link")
-async def create_payment_link_endpoint(payload: PaymentLinkCreateInput, request: Request, current_user: dict = Depends(get_current_user)):
+async def create_payment_link_endpoint(payload: PaymentLinkCreateInput, request: Request, current_user: Optional[dict] = Depends(get_optional_user)):
     client_ip = get_client_ip(request)
     rate_limiter.check_rate_limit(
         identifier=f"pay_link:{client_ip}",
@@ -1016,9 +1037,10 @@ async def create_payment_link_endpoint(payload: PaymentLinkCreateInput, request:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Payment amount must be greater than zero."
         )
+    checkout_user_id = await resolve_checkout_user_id(current_user, payload.phone)
     # Pre-create pending order in DB so webhook can find it instantly when payment completes
     existing_order = await crud.get_order_by_identifier(payload.receipt)
-    if existing_order and existing_order.get("user_id") and existing_order.get("user_id") != current_user["_id"]:
+    if current_user and existing_order and existing_order.get("user_id") and existing_order.get("user_id") != checkout_user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Order reference belongs to another account."
@@ -1037,7 +1059,7 @@ async def create_payment_link_endpoint(payload: PaymentLinkCreateInput, request:
                 status="Pending Payment",
                 payment_status="pending"
             )
-            await crud.create_order(current_user["_id"], pending_data)
+            await crud.create_order(checkout_user_id, pending_data)
             print(f"[PAYMENT LINK] Pre-created pending order in DB: {payload.receipt}")
         except Exception as e:
             print(f"[PAYMENT LINK] Warning pre-creating order in DB: {e}")
@@ -1069,7 +1091,7 @@ async def create_payment_link_endpoint(payload: PaymentLinkCreateInput, request:
     return res
 
 @app.post("/api/payment/verify-link")
-async def verify_payment_link_endpoint(payload: PaymentLinkVerifyInput, background_tasks: BackgroundTasks, current_user: dict = Depends(get_current_user)):
+async def verify_payment_link_endpoint(payload: PaymentLinkVerifyInput, background_tasks: BackgroundTasks, current_user: Optional[dict] = Depends(get_optional_user)):
     valid = razorpay_service.verify_payment_link_signature(
         payload.razorpay_payment_link_id,
         payload.razorpay_payment_link_reference_id,
@@ -1085,7 +1107,7 @@ async def verify_payment_link_endpoint(payload: PaymentLinkVerifyInput, backgrou
 
     if payload.razorpay_payment_link_status == "paid":
         existing_link_order = await crud.get_order_by_identifier(payload.razorpay_payment_link_reference_id)
-        if existing_link_order and existing_link_order.get("user_id") and existing_link_order.get("user_id") != current_user["_id"]:
+        if current_user and existing_link_order and existing_link_order.get("user_id") and existing_link_order.get("user_id") != current_user["_id"]:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Cannot verify payment link for another user's order."
@@ -1271,7 +1293,7 @@ async def razorpay_webhook(request: Request, background_tasks: BackgroundTasks):
     return {"status": "ok", "event": event_type}
 
 @app.post("/api/orders")
-async def create_new_order(payload: OrderCreateInput, background_tasks: BackgroundTasks, request: Request, current_user: dict = Depends(get_current_user)):
+async def create_new_order(payload: OrderCreateInput, background_tasks: BackgroundTasks, request: Request, current_user: Optional[dict] = Depends(get_optional_user)):
     client_ip = get_client_ip(request)
     rate_limiter.check_rate_limit(
         identifier=f"create_order:{client_ip}",
@@ -1279,8 +1301,9 @@ async def create_new_order(payload: OrderCreateInput, background_tasks: Backgrou
         window_seconds=60,
         custom_message="Too many orders placed in a short window. Please wait 1 minute."
     )
+    checkout_user_id = await resolve_checkout_user_id(current_user, payload.phone)
     try:
-        order = await crud.create_order(current_user["_id"], payload)
+        order = await crud.create_order(checkout_user_id, payload)
     except PermissionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
     if order:
