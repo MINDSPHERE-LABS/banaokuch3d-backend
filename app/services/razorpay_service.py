@@ -144,7 +144,7 @@ class RazorpayService:
             "currency": "INR",
             "accept_partial": False,
             "reference_id": receipt_id,
-            "description": "Payment for Banaokuch3D 3D Printed Logos",
+            "description": "Banaokuch3D",
             "customer": {
                 "name": name,
                 "email": email,
