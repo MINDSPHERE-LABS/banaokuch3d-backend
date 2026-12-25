@@ -71,6 +71,16 @@ async def get_products(
                 {"category": {"$regex": r"^(logo\s*signs?|special\s*edition|.*logo.*|desk\s*stand.*)$", "$options": "i"}},
                 {"title": {"$regex": r"(logo|sign|desk|collectible|medallion)", "$options": "i"}}
             ]
+        elif clean_lower in ["anime figures", "anime figure"]:
+            query["$or"] = [
+                {"category": {"$regex": r"(anime|figure)", "$options": "i"}},
+                {"title": {"$regex": r"(anime|figure)", "$options": "i"}}
+            ]
+        elif clean_lower in ["props", "prop"]:
+            query["$or"] = [
+                {"category": {"$regex": r"(prop|cosplay|mask|helmet|replica)", "$options": "i"}},
+                {"title": {"$regex": r"(prop|cosplay|mask|helmet|replica)", "$options": "i"}}
+            ]
         elif clean_lower in ["lamp / light box", "lamp/light box", "lamp / ligh box"]:
             query["$or"] = [
                 {"category": {"$regex": r"(lamp|light\s*box|lightbox|backlit)", "$options": "i"}},
